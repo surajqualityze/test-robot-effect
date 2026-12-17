@@ -1,0 +1,8 @@
+{
+  "name": "sr-robot-studio",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@sr-robot/core": "workspace:*"
+  }
+}

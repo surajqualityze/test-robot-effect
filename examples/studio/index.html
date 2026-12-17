@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SR Robot Studio</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="icon"><i></i></div>
+      <h1>SR Robot <span>Studio</span></h1>
+      <button id="reset" data-icon="reset">Reset pose</button>
+    </header>
+    <main>
+      <section class="preview" aria-label="Robot preview">
+        <div class="status">
+          <b></b><strong id="state" aria-live="polite">Idle</strong>
+        </div>
+        <output id="stats"></output>
+        <div class="scene">
+          <div id="shadow"></div>
+          <canvas
+            tabindex="0"
+            aria-label="SR Robot. Drag or use arrow keys to rotate."
+          ></canvas>
+        </div>
+        <div class="hint" data-icon="drag">Drag to rotate</div>
+        <button
+          id="view"
+          data-icon="view"
+          aria-label="Reset view"
+          title="Reset view"
+        ></button>
+        <p hidden>WebGL2 preview unavailable</p>
+      </section>
+      <aside aria-label="Studio controls">
+        <section>
+          <div class="row">
+            <h2>Animations</h2>
+            <button class="text" id="sequence" data-icon="play">
+              Play sequence
+            </button>
+          </div>
+          <div class="grid" id="actions"></div>
+        </section>
+        <section>
+          <h2>Eyes</h2>
+          <div class="seg" id="eyes">
+            <button data-eye="pixel"><i></i>Pixel</button
+            ><button data-eye="round" aria-pressed="true"><i></i>Round</button
+            ><button data-eye="line"><i></i>Line</button>
+          </div>
+          <div class="row">
+            <label for="mood">Expression</label
+            ><select id="mood">
+              <option>Neutral</option>
+              <option>Happy</option>
+              <option>Sleepy</option>
+              <option>Surprised</option>
+              <option>Curious</option>
+            </select>
+          </div>
+        </section>
+        <section>
+          <div class="row">
+            <h2>Playback</h2>
+            <button class="text" id="defaults" data-icon="reset">
+              Reset animation
+            </button>
+          </div>
+          <div class="speed">
+            <label for="speed">Speed</label
+            ><input
+              type="range"
+              min=".25"
+              max="2"
+              step=".25"
+              value="1"
+              id="speed"
+            /><output id="value">1×</output>
+          </div>
+          <div class="switches">
+            <label
+              >Auto blink<input type="checkbox" id="autoBlink" checked
+            /></label>
+            <label
+              >Auto idle<input type="checkbox" id="autoIdle" checked
+            /></label>
+            <label>Tracking<input type="checkbox" id="mouse" checked /></label>
+            <label>Loop<input type="checkbox" id="loop" /></label>
+          </div>
+          <div class="row">
+            <label for="scope">Tracking area</label
+            ><select id="scope">
+              <option value="canvas">Preview</option>
+              <option value="page">Full page</option>
+            </select>
+          </div>
+        </section>
+      </aside>
+    </main>
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>
