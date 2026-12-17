@@ -25,6 +25,8 @@ export function rest() {
     bodyTurn: 0,
     left: 0,
     right: 0,
+    leftRaise: 0,
+    rightRaise: 0,
     stretch: 1,
     gazeX: 0,
     gazeY: 0,
@@ -47,14 +49,15 @@ function glance(p: Motion, t: number) {
   p.pitch = -p.gazeY * 0.62;
   p.tilt = p.gazeX * 0.26;
 }
+const neutral = rest();
 export function sample(
   action: Action,
   t: number,
   clock: number,
   autoIdle: boolean,
-
+  p: Motion = rest(),
 ) {
-  const p = rest();
+  Object.assign(p, neutral);
   const envelope = ramp(t * 5) * ramp((1 - t) * 5);
   if (action === "idle" && autoIdle) {
     p.neck=.021*sin(clock*2.15-.7)
@@ -92,8 +95,15 @@ p.lean=.035*sin(PI*u)
         ramp((0.76 - t) * 12)
       : 0;
     const angle = envelope * ((wave ? 1.66 : 1.84) + swing);
-    if (!action.endsWith("right")) p.left = angle;
-    if (!action.endsWith("left")) p.right = angle;
+    // The envelope stays high while the wave oscillates.
+    if (!action.endsWith("right")) {
+      p.left = angle;
+      p.leftRaise = envelope;
+    }
+    if (!action.endsWith("left")) {
+      p.right = angle;
+      p.rightRaise = envelope;
+    }
     p.tilt = (p.right - p.left) * 0.073;
     p.y = 0.017 * envelope;
   }

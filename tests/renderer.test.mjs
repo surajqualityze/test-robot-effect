@@ -1,3 +1,4 @@
+import { AnimationController } from "../packages/core/src/animation/controller.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRobot } from "../packages/core/src/renderer.ts";
@@ -107,4 +108,51 @@ test("missing WebGL and failed links fail explicitly and release allocations", (
   assert.equal(calls.deleteTexture.length, 1);
   assert.equal(calls.deleteProgram.length, 1);
   assert.equal(calls.deleteShader.length, 2);
+});
+
+test("each scaled ellipsoid keeps its original shoulder through a wave", async () => {
+  const { canvas, calls } = fixture();
+  const robot = createRobot(canvas, { logo: null });
+  await robot.ready;
+  const r = new AnimationController();
+  r.autoIdle = false;
+  for (const hand of ["left", "right"]) {
+    r.wave(hand);
+    for (let i = 0; i < 180; i++) {
+      const p = r.tick(1 / 60);
+      robot.render(0, p.eyes, p);
+      const vectors = calls.uniform3f;
+      const centers = vectors.filter(([name]) => name === "center").slice(-2);
+      const sizes = vectors.filter(([name]) => name === "halfSize").slice(-2);
+      const rolls = calls.uniform1f
+        .filter(([name]) => name === "roll")
+        .slice(-7);
+      for (const [j, side] of [
+        [0, -1],
+        [1, 1],
+      ]) {
+        const [, x, y] = centers[j],
+          [, w, h] = sizes[j],
+          rot = rolls[4 + 2 * j][1];
+        const k = side < 0 ? p.leftRaise : p.rightRaise;
+        const dx =
+          (side * (0.05 * Math.cos(0.31) - 0.11 * Math.sin(0.31)) * w) /
+          spec.armSize[0];
+        const dy =
+          ((-0.05 * Math.sin(0.31) - 0.11 * Math.cos(0.31)) * h) /
+          spec.armSize[1];
+        assert.ok(
+          Math.abs(x - dx * Math.cos(rot) + dy * Math.sin(rot) - side * 0.64) <
+            1e-9,
+        );
+        assert.ok(
+          Math.abs(y - dx * Math.sin(rot) - dy * Math.cos(rot) + 1.058) < 1e-9,
+        );
+        assert.equal(h, spec.armSize[1] * (1 + 0.38 * k));
+        if (side !== (hand === "left" ? -1 : 1) || i === 179)
+          assert.equal(h, spec.armSize[1]);
+      }
+    }
+  }
+  robot.dispose();
 });

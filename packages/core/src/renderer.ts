@@ -1,10 +1,20 @@
 import { mesh } from "./gl.ts";
 import { oval, roundedBox } from "./geometry.ts";
 import { finish, pipeline, space } from "./shaders.ts";
-import { parts, kinds, halfFrame, type Vector } from "./model.ts";
+import { parts, kinds, halfFrame, spec, angle, type Vector } from "./model.ts";
 import { loadLogo, type Logo, type Resolution } from "./logo.ts";
 import { shapes, type Eyes } from "./eyes.ts";
 import type { Pose } from "./animation/controller.ts";
+// Keep the walking lane unchanged. Reserve the ear radius plus room for
+// idle roll, and account for the lateral excursion of the head in a step.
+export const reach =
+  Math.max(
+    spec.shell[0],
+    Math.hypot(spec.ear[0] + spec.earSize[0], spec.earSize[2]),
+  ) + 0.084;
+// Express the existing shoulder offset in the unrotated ellipsoid's axes.
+const localX = 0.05 * Math.cos(angle) - 0.11 * Math.sin(angle);
+const localY = -0.05 * Math.sin(angle) - 0.11 * Math.cos(angle);
 const vertex =
   space +
   `
@@ -20,6 +30,7 @@ uniform vec2 torso;
 uniform vec4 contact;
 uniform vec4 walk;
 uniform float swing;
+uniform bool following;
 vec3 orient(vec3 v,vec3 a){
  v.yz=rot(a.x)*v.yz;
  v.xz=rot(a.y)*v.xz;
@@ -41,6 +52,7 @@ void main(){
  N.xy=rot(roll)*N.xy;
  P=q+center;
 
+ float contactShift=0.;
  vec3 v=P;
  if(kind==1||kind==2||kind==0){
  v=orient(v-head,headAngles)+head;
@@ -65,11 +77,19 @@ void main(){
  N=view(orient(N,a));
  v.y*=offset.z;
 
- v=orient(v,a)+vec3(offset.xy,0.);
+ v=orient(v,a)+vec3(0.,offset.y,0.);
  if(kind==3 && any(notEqual(contact,vec4(0.)))){
  float sole=1.-smoothstep(-1.94,-1.515,P.y);
  float right=smoothstep(-.383,.383,P.x);
  vec2 stepOffset=mix(contact.xy,contact.zw,right);
+ if(following){
+ // At the lowest vertex on each side, x + stepOffset.x is the
+ // fixed station. Remove torso rotation there, including depth.
+ float taper=1.-smoothstep(.39,.638,abs(P.x));
+ contactShift=sole*stepOffset.x*taper;
+ vec3 foot=P+vec3(0.,stepOffset.y,0.);
+ v=mix(v,foot,sole);
+ }else{
  // Pin the middle of stance. At heel and toe transfer let the rounded
  // contact roll, limiting shear to preserve both corner radii.
  float travel=stepOffset.x;
@@ -78,7 +98,10 @@ void main(){
  v.x+=sole*(pin*edge+(P.y-body.y)*walk.y);
  v.y=mix(v.y,P.y+stepOffset.y,sole);
  }
+ }
+ // Drag rotates the model about its root, keeping the travel axis horizontal.
  v=view(v);
+ v.x+=offset.x+contactShift;
  gl_Position=vec4(v.xy*scale,-v.z*.25,1);
 }`;
 const fragment =
@@ -105,6 +128,7 @@ export function make(gl: WebGL2RenderingContext, logo: Logo) {
     torso = loc("torso"),
     contact = loc("contact"),
     walk = loc("walk"),
+    following = loc("following"),
     swing = loc("swing");
   const buffers: ReturnType<typeof mesh>[] = [];
   let geometryBytes = 0;
@@ -129,6 +153,7 @@ export function make(gl: WebGL2RenderingContext, logo: Logo) {
       gl.enable(gl.DEPTH_TEST);
       pipe.begin(yaw);
       gl.uniform2f(scale, k / w, k / h);
+      gl.uniform1i(following, Number(p?.gait.following ?? false));
       gl.uniform3fv(eyes, style);
       gl.uniform3f(gaze, p?.gazeX ?? 0, p?.gazeY ?? 0, p?.blink ?? 0);
       gl.uniform4fv(mood, p?.mood ?? neutral);
@@ -165,24 +190,37 @@ export function make(gl: WebGL2RenderingContext, logo: Logo) {
       for (const part of parts) {
         const id = part.kind,
           side = Math.sign(part.center[0]);
-        const lift =
-          id === kinds.arm && p ? side * (side < 0 ? p.left : p.right) : 0;
-        if (lift) {
-          const dx = side * 0.05,
-            dy = -0.11,
-            c = Math.cos(lift),
-            s = Math.sin(lift);
+        if (id === kinds.arm && p) {
+          const raised = side < 0 ? p.leftRaise : p.rightRaise;
+          const lift = side < 0 ? p.left : p.right;
+          // Open outward under the shell. The same scaled local vector
+          // positions the centre and keeps the shoulder fixed through a wave.
+          const rotation = part.roll + side * (lift - 0.42 * raised);
+          const width = 1 + 0.08 * raised,
+            length = 1 + 0.38 * raised;
+          const dx = side * localX * width,
+            dy = localY * length;
+          const c = Math.cos(rotation),
+            s = Math.sin(rotation);
           gl.uniform3f(
             center,
-            part.center[0] + dx * (c - 1) - dy * s,
-            part.center[1] + dy * (c - 1) + dx * s,
+            part.center[0] - side * 0.05 + dx * c - dy * s,
+            part.center[1] + 0.11 + dx * s + dy * c,
             0,
           );
-        } else gl.uniform3fv(center, part.center);
-        gl.uniform3fv(half, part.half);
-        gl.uniform3fv(radius, part.radius);
+          const x = part.half[0] * width,
+            y = part.half[1] * length,
+            z = part.half[2] * width;
+          gl.uniform3f(half, x, y, z);
+          gl.uniform3f(radius, x, y, z);
+          gl.uniform1f(roll, rotation);
+        } else {
+          gl.uniform3fv(center, part.center);
+          gl.uniform3fv(half, part.half);
+          gl.uniform3fv(radius, part.radius);
+          gl.uniform1f(roll, part.roll);
+        }
         gl.uniform1i(kind, id);
-        gl.uniform1f(roll, part.roll + lift);
         buffers[id === kinds.shell || id === kinds.glass ? id : 0].draw();
       }
     },

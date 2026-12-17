@@ -2,6 +2,9 @@
 // model units (the approved robot is four units high).
 export const stepLength = 0.394;
 export const cadence = 3;
+// Shorter rolling steps keep the rounded contour within its bevel.
+export const followCadence = 2;
+const followStride = 0.21;
 export const floor = -2;
 export const hipWidth = 0.383;
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -9,6 +12,7 @@ const foot = (side: number) => ({ s: 0, x: side * hipWidth, z: 0, lift: 0 });
 export function standing() {
   return {
     feet: [foot(-1), foot(1)],
+    following: false,
     heading: 0,
     sway: 0,
     bob: 0,
@@ -31,6 +35,7 @@ export class Gait {
   private start = 0;
   private end = 0;
   private amplitude = 0;
+  private previousGain = 0;
   get active() {
     return this.direction !== 0;
   }
@@ -60,35 +65,44 @@ export class Gait {
       ) + 1
     );
   }
-  private plan(destination: number) {
+  private plan(destination: number, following: boolean) {
     const { feet } = this.pose;
     const gap = destination - this.station;
     this.opening = !this.active;
     if (this.opening) {
       if (Math.abs(gap) < 1e-6) return;
+      this.pose.following = following;
       this.direction = Math.sign(gap);
       this.moving = this.direction > 0 ? 1 : 0;
     }
     const support = feet[1 - this.moving];
     this.from = feet[this.moving].s;
-    this.closing = (destination - support.s) * this.direction < 1e-6;
+    this.previousGain = this.amplitude;
+    const remaining = (destination - support.s) * this.direction;
+    const tolerance = this.pose.following && destination !== 0 ? 0.018 : 1e-6;
+    this.closing = remaining < tolerance;
     if (this.closing) this.to = support.s;
     else {
-      const count = Math.max(
+      const count = this.pose.following
+        ? Math.ceil(remaining / followStride)
+        : Math.max(1, Math.round(remaining / stepLength));
+      this.to =
+        count === 1
+          ? destination
+          : support.s + (destination - support.s) / count;
+      this.amplitude = Math.min(
         1,
-        Math.round(Math.abs(destination - support.s) / stepLength),
+        Math.abs(this.to - support.s) / (this.pose.following ? 0.23 : 0.29),
       );
-      this.to = support.s + (destination - support.s) / count;
-      this.amplitude = Math.min(1, Math.abs(this.to - support.s) / 0.29);
     }
     this.start = this.station;
     this.end = (support.s + this.to) * 0.5;
   }
   // Integrate fractions of a step. A stop finishes the current landing
   // and collects the other side. Never move a planted station.
-  advance(dt: number, destination: number) {
+  advance(dt: number, destination: number, following = false) {
     while (dt > 1e-10) {
-      if (!this.progress) this.plan(destination);
+      if (!this.progress) this.plan(destination, following);
       if (!this.active) return;
       const used = Math.min(dt, 1 - this.progress);
       dt -= used;
@@ -103,7 +117,10 @@ export class Gait {
       this.station = this.start + (this.end - this.start) * travel;
       f.s = this.from + (this.to - this.from) * t;
       f.x = f.s + side * hipWidth;
-      const gain = this.amplitude;
+      // Changing target distances must not snap heading at touchdown.
+      const gain = this.opening
+        ? this.amplitude
+        : this.previousGain + (this.amplitude - this.previousGain) * t;
       const envelope = gain * (this.opening ? t : this.closing ? 1 - t : 1);
       const weight = side * arc * gain * (side === this.direction ? 1 : 0.72);
       f.lift = Math.abs(weight) * 0.178;
@@ -124,8 +141,15 @@ export class Gait {
       this.moving = 1 - this.moving;
       if (this.closing) {
         this.direction = 0;
+        p.following = false;
         p.heading = p.sway = p.bob = p.swing = p.nod = p.bank = p.lean = 0;
-        return;
+        // Consume the remainder on a reversal, after collecting both sides.
+        if (
+          !following ||
+          Math.abs(destination - this.station) <
+            (destination === 0 ? 1e-6 : 0.035)
+        )
+          return;
       }
     }
   }

@@ -1,4 +1,4 @@
-import { Gait, standing, cadence } from "./gait.ts";
+import { Gait, standing, cadence, followCadence } from "./gait.ts";
 import { clips, keys, rest, sample, type Action, type Hand } from "./motion.ts";
 import { shapes, type Eyes } from "../eyes.ts";
 import type { Vector } from "../model.ts";
@@ -71,11 +71,11 @@ export class AnimationController {
     this.lane = next;
   }
   walkSpeed = 1;
-  follow = false;
+  follow = true;
   private gait = new Gait();
   private destination = 0;
-  private pointerSpring = axis();
-  private followHome = false;
+  // null leaves the lane to manual commands. Zero is a real home target.
+  private cursorX: number | null = null;
   private walkTime = 0;
   private walkSteps = 0;
   get walking() {
@@ -93,7 +93,7 @@ export class AnimationController {
   private index = 0;
   private options: Playback = {};
   private target: [number, number] | null = null;
-  private walkGoal = rest();
+  private motionGoal = rest();
   private values = [0, 0, 0, 0];
   private springs = [axis(), axis(), axis(), axis()];
   private moving = false;
@@ -106,6 +106,7 @@ export class AnimationController {
   private begin(action: Action) {
     this.state = action;
     if (action === "walk") {
+      this.cursorX = null;
       this.destination =
         (this.gait.position > 0.01 ? -1 : 1) * Math.min(1.86, this.range);
       this.walkTime = 0;
@@ -157,14 +158,14 @@ export class AnimationController {
   stop() {
     this.idle();
     this.suspended = true;
+    this.cursorX = null;
     this.track(null);
   }
   reset() {
     this.idle();
     this.pose = neutralPose();
     this.gait = new Gait();
-    this.pointerSpring = axis();
-    this.followHome = false;
+    this.cursorX = null;
     this.destination = 0;
     this.style = "round";
     this.expression = "neutral";
@@ -179,11 +180,20 @@ export class AnimationController {
     this.nextBlink = this.clock + 4.6;
     this.wake();
   }
-  track(target: [number, number] | null) {
+  track(target: [number, number] | null, insideCanvas = true) {
     this.target = target && [
       Math.max(-1, Math.min(1, target[0])),
       Math.max(-1, Math.min(1, target[1])),
     ];
+    if (
+      insideCanvas &&
+      this.target &&
+      this.follow &&
+      !this.suspended &&
+      !this.reduced
+    )
+      this.cursorX = this.target[0];
+    else if (this.cursorX !== null) this.cursorX = 0;
     this.wake();
   }
   setExpression(value: Expression) {
@@ -235,6 +245,11 @@ export class AnimationController {
       ? Math.max(0, this.nextBlink - this.clock) / this.speed
       : Infinity;
   }
+  private mix(dt: number, a: number, b: number, rate = 22) {
+    if (this.reduced || Math.abs(a - b) < 0.00012) return b;
+    this.moving = true;
+    return b + (a - b) * Math.exp(-rate * dt);
+  }
   tick(seconds: number) {
     if (
       !Number.isFinite(seconds) ||
@@ -248,38 +263,46 @@ export class AnimationController {
     const dt = seconds * this.speed;
     this.clock += dt;
     const manual = this.state === "walk" && !this.reduced;
-    const pointer =
-      this.follow &&
-      !this.suspended &&
+    const pursuing =
+      !manual &&
       !this.reduced &&
-      this.state === "idle" &&
-      !this.sequence.length;
-    const target = pointer && this.target ? this.target[0] * this.range : 0;
-    const filtered = this.pointerSpring(target, seconds, 14);
-    if (pointer && this.target) this.followHome = true;
+      !this.suspended &&
+      this.cursorX !== null &&
+      this.state !== "jump";
     if (this.reduced && (this.gait.active || this.gait.position)) {
       this.gait = new Gait();
       this.destination = 0;
     }
     if (!manual) {
-      if (this.followHome && this.state === "idle") {
-        this.destination =
-          Math.abs(filtered - target) < 0.013 ? target : filtered;
-        if (
-          !this.target &&
-          this.destination === 0 &&
-          !this.gait.active &&
-          this.gait.position === 0
-        )
-          this.followHome = false;
-      } else this.destination = this.gait.position;
+      const desired =
+        pursuing && this.follow
+          ? (this.cursorX ?? 0) * this.range
+          : this.gait.position;
+      // Ignore small cursor noise at rest. Returning home always finishes exactly.
+      const tolerance = desired === 0 ? 1e-6 : 0.035;
+      this.destination =
+        this.gait.active || Math.abs(desired - this.gait.position) >= tolerance
+          ? desired
+          : this.gait.position;
     }
     this.walkTime += dt;
     const rate =
       manual && this.options.duration
         ? this.walkSteps / this.duration
         : Math.max(0.25, Math.min(1.6, this.walkSpeed)) * cadence;
-    this.gait.advance(dt * rate, this.destination);
+    const slow = this.gait.active ? this.gait.pose.following : pursuing;
+    this.gait.advance(
+      dt * (slow ? followCadence : rate),
+      this.destination,
+      pursuing,
+    );
+    if (
+      pursuing &&
+      !this.gait.active &&
+      this.cursorX === 0 &&
+      this.gait.position === 0
+    )
+      this.cursorX = null;
     if (!manual) this.advance(dt);
     else if (
       !this.gait.active &&
@@ -300,13 +323,15 @@ export class AnimationController {
         ? Math.sin((Math.PI * this.blinkTime) / 0.23) ** 2
         : 0;
     const goal =
-      manual && this.state === "walk"
-        ? Object.assign(this.walkGoal, restValues)
+      (manual && this.state === "walk") ||
+      (this.state === "idle" && this.gait.active)
+        ? Object.assign(this.motionGoal, restValues)
         : sample(
             this.state,
             this.elapsed / this.duration,
             this.clock,
             this.idling && !this.gait.active,
+            this.motionGoal,
           );
     const gaze =
       this.target && this.state !== "look-around" && !this.reduced
@@ -315,7 +340,11 @@ export class AnimationController {
     const x = gaze?.[0] ?? 0,
       y = gaze?.[1] ?? 0;
     const values = this.values;
-    this.moving = this.followHome && filtered !== target;
+    this.moving =
+      pursuing &&
+      !this.gait.active &&
+      Math.abs(this.destination - p.x) >=
+        (this.destination === 0 ? 1e-6 : 0.035);
     for (let i = 0; i < 4; i++) {
       const goal = i === 1 ? y : x;
       values[i] = this.springs[i](goal, seconds, springRates[i]);
@@ -329,28 +358,27 @@ export class AnimationController {
       goal.tilt -= values[3] * 0.052;
       goal.pitch = values[1] * -0.14;
     }
-    const mix = (a: number, b: number, rate = 22) => {
-      if (this.reduced || Math.abs(a - b) < 0.00012) return b;
-      this.moving = true;
-      return b + (a - b) * Math.exp(-rate * dt);
-    };
+
     for (const k of keys) {
       const subtle =
         this.reduced &&
         k !== "left" &&
         k !== "right" &&
+        k !== "leftRaise" &&
+        k !== "rightRaise" &&
         k !== "gazeX" &&
         k !== "gazeY";
-      p[k] = mix(
+      p[k] = this.mix(
+        dt,
         p[k],
         subtle ? restValues[k] : goal[k],
         k === "lean" ? 10 : 22,
       );
     }
     for (let i = 0; i < 3; i++)
-      p.eyes[i] = mix(p.eyes[i], shapes[this.style][i]);
+      p.eyes[i] = this.mix(dt, p.eyes[i], shapes[this.style][i]);
     for (let i = 0; i < 4; i++)
-      p.mood[i] = mix(p.mood[i], expressions[this.expression][i]);
+      p.mood[i] = this.mix(dt, p.mood[i], expressions[this.expression][i]);
     return p;
   }
 }

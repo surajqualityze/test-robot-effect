@@ -69,10 +69,15 @@ function start() {
             ? Math.round(fps) + " FPS · " + dpr.toFixed(1) + "×"
             : "Resting";
     },
-    onFrame(p, unit, yaw) {
-      shadow.style.transform = `translate(-50%,-50%) translate(${p.x * Math.cos(yaw) * unit}px,${unit * (2.01 + p.air * 0.5)}px) scale(${unit / 100})`;
+    onFrame(p, unit) {
+      shadow.style.transform = `translate(-50%,-50%) translate(${p.x * unit}px,${unit * (2.01 + p.air * 0.5)}px) scale(${unit / 100})`;
       shadow.style.opacity = String(0.85 - p.air * 0.89);
-      const current = p.blink > 0.04 ? "blink" : robot.state;
+      const current =
+        p.blink > 0.04
+          ? "blink"
+          : robot.walking && robot.state === "idle"
+            ? "walk"
+            : robot.state;
       const label = robot.state === "walk" ? "Stop walk" : "Walk";
       if (walkButton.lastChild!.textContent !== label)
         walkButton.lastChild!.textContent = label;

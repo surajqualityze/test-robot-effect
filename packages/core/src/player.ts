@@ -1,6 +1,15 @@
 import { halfFrame } from "./model.ts";
-import { createRobot } from "./renderer.ts";
+import { createRobot, reach } from "./renderer.ts";
 import { AnimationController, type Pose } from "./animation/controller.ts";
+
+export function canvasX(
+  clientX: number,
+  rect: Pick<DOMRect, "left" | "width">,
+) {
+  return rect.width > 0
+    ? Math.max(-1, Math.min(1, (2 * (clientX - rect.left)) / rect.width - 1))
+    : 0;
+}
 
 export type Tracking = "canvas" | "page" | "off";
 export interface PlayerOptions {
@@ -29,6 +38,32 @@ export function mountRobot(
     cap = 2,
     frames = 0,
     windowStart = 0;
+  let pointerX: number | null = null,
+    pointerY = 0;
+  function clearPointer() {
+    pointerX = null;
+    robot.track(null);
+  }
+  function updatePointer() {
+    if (pointerX === null) return;
+    const rect = canvas.getBoundingClientRect();
+    const inside =
+      pointerX >= rect.left &&
+      pointerX <= rect.right &&
+      pointerY >= rect.top &&
+      pointerY <= rect.bottom;
+    if (!inside && mode === "canvas") {
+      clearPointer();
+      return;
+    }
+    robot.track(
+      [
+        canvasX(pointerX, rect),
+        (rect.top + rect.height / 2 - unit * 0.37 - pointerY) / unit / 1.75,
+      ],
+      inside,
+    );
+  }
   function wake() {
     if (renderer.lost || !visible || document.hidden || frame || signal.aborted)
       return;
@@ -40,10 +75,11 @@ export function mountRobot(
       h = canvas.clientHeight;
     if (!w || !h) return;
     unit = Math.min(w, h) / (2 * halfFrame);
-    robot.range = Math.max(0, Math.min(3, w / (2 * unit) - 1.93));
+    robot.range = Math.max(0, Math.min(3, w / (2 * unit) - reach - 0.06));
     ratio = Math.min(devicePixelRatio, cap, Math.sqrt(2400000 / (w * h)));
     canvas.width = Math.round(w * ratio);
     canvas.height = Math.round(h * ratio);
+    updatePointer();
     wake();
   }
   function draw(now: number) {
@@ -81,6 +117,7 @@ export function mountRobot(
       wake();
       return;
     }
+    clearPointer();
     cancelAnimationFrame(frame);
     clearTimeout(timer);
     last = frame = frames = 0;
@@ -111,7 +148,7 @@ export function mountRobot(
       startX = e.clientX;
       lastX = e.clientX;
       canvas.setPointerCapture(drag);
-      robot.track(null);
+      clearPointer();
     },
     { signal },
   );
@@ -119,7 +156,7 @@ export function mountRobot(
     "lostpointercapture",
     () => {
       drag = null;
-      robot.track(null);
+      clearPointer();
     },
     { signal },
   );
@@ -139,21 +176,16 @@ export function mountRobot(
         (mode === "canvas" && e.target !== canvas)
       )
         return;
-      const rect = canvas.getBoundingClientRect();
-      const clamp = (v: number) => Math.max(-1, Math.min(1, v));
-      robot.track([
-        clamp((e.clientX - rect.left - rect.width / 2) / unit / 2),
-        clamp(
-          (rect.top + rect.height / 2 - unit * 0.37 - e.clientY) / unit / 1.75,
-        ),
-      ]);
+      pointerX = e.clientX;
+      pointerY = e.clientY;
+      updatePointer();
     },
     { signal },
   );
   canvas.addEventListener(
     "pointerleave",
     () => {
-      if (mode === "canvas") robot.track(null);
+      clearPointer();
     },
     { signal },
   );
@@ -165,12 +197,11 @@ export function mountRobot(
     },
     { signal },
   );
-  document.documentElement.addEventListener(
-    "pointerleave",
-    () => robot.track(null),
-    { signal },
-  );
-  window.addEventListener("blur", () => robot.track(null), { signal });
+  document.documentElement.addEventListener("pointerleave", clearPointer, {
+    signal,
+  });
+  canvas.addEventListener("pointercancel", clearPointer, { signal });
+  window.addEventListener("blur", clearPointer, { signal });
   canvas.addEventListener(
     "keydown",
     (e) => {
@@ -187,10 +218,12 @@ export function mountRobot(
     robot,
     wake,
     setTracking(value: Tracking) {
+      if (mode === value) return;
       mode = value;
-      robot.track(null);
+      clearPointer();
     },
     resetView() {
+      clearPointer();
       yaw = 0;
       wake();
     },
