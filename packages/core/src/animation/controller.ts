@@ -1,4 +1,4 @@
-import {Gait,standing} from "./gait.ts"
+import { Gait, standing, cadence } from "./gait.ts";
 import { clips, keys, rest, sample, type Action, type Hand } from "./motion.ts";
 import { shapes, type Eyes } from "../eyes.ts";
 import type { Vector } from "../model.ts";
@@ -12,6 +12,8 @@ export const expressions = {
 export type Expression = keyof typeof expressions;
 type Command = Action | "raise-hand" | "wave";
 type Playback = { duration?: number; loop?: boolean; onComplete?: () => void };
+const springRates = [32, 32, 18, 8];
+const restValues = rest();
 function resolve(c: Command): Action {
   return c === "wave" ? "wave-right" : c === "raise-hand" ? "raise-right" : c;
 }
@@ -34,7 +36,9 @@ function axis() {
 }
 export function neutralPose() {
   return {
-    ...rest(), x:0,gait:standing(),
+    ...rest(),
+    x: 0,
+    gait: standing(),
     eyes: [...shapes.round] as Vector,
     mood: [0, 0, 0, 0],
     blink: 0,
@@ -49,15 +53,34 @@ export class AnimationController {
   autoBlink = true;
   loop = false;
   reduced = false;
-  range = 1;
- walkSpeed=1
- follow=false
- private gait=new Gait()
- private destination=0
- private pointerSpring=axis()
- private followHome=false
- private walkTime=0
- get walking(){return this.gait.active}
+  private lane = 1;
+  get range() {
+    return this.lane;
+  }
+  set range(value: number) {
+    const next = Math.max(0, value);
+    if (
+      next < this.lane &&
+      (this.gait.active || this.gait.position || this.destination)
+    ) {
+      const scale = next / this.lane;
+      this.gait.fit(scale);
+      this.destination *= scale;
+      this.pose.x = this.gait.position;
+    }
+    this.lane = next;
+  }
+  walkSpeed = 1;
+  follow = false;
+  private gait = new Gait();
+  private destination = 0;
+  private pointerSpring = axis();
+  private followHome = false;
+  private walkTime = 0;
+  private walkSteps = 0;
+  get walking() {
+    return this.gait.active;
+  }
 
   style: Eyes = "round";
   expression: Expression = "neutral";
@@ -70,6 +93,8 @@ export class AnimationController {
   private index = 0;
   private options: Playback = {};
   private target: [number, number] | null = null;
+  private walkGoal = rest();
+  private values = [0, 0, 0, 0];
   private springs = [axis(), axis(), axis(), axis()];
   private moving = false;
   private held = false;
@@ -80,10 +105,12 @@ export class AnimationController {
   }
   private begin(action: Action) {
     this.state = action;
- if(action==="walk"){
- this.destination=(this.gait.position>0.01?-1:1)*Math.min(1.12,this.range)
- this.walkTime=0
- }
+    if (action === "walk") {
+      this.destination =
+        (this.gait.position > 0.01 ? -1 : 1) * Math.min(1.86, this.range);
+      this.walkTime = 0;
+      this.walkSteps = this.gait.stepsTo(this.destination);
+    }
     this.elapsed = 0;
     this.duration = Math.max(0.1, this.options.duration ?? clips[action][0]);
     this.wake();
@@ -135,10 +162,10 @@ export class AnimationController {
   reset() {
     this.idle();
     this.pose = neutralPose();
- this.gait=new Gait()
- this.pointerSpring=axis()
- this.followHome=false
- this.destination=0
+    this.gait = new Gait();
+    this.pointerSpring = axis();
+    this.followHome = false;
+    this.destination = 0;
     this.style = "round";
     this.expression = "neutral";
     this.track(null);
@@ -190,7 +217,8 @@ export class AnimationController {
   }
   get active() {
     return (
-      this.moving ||this.gait.active||
+      this.moving ||
+      this.gait.active ||
       (this.sequence.length > 0 && !this.atHold) ||
       this.blinkTime < 0.23 ||
       (this.idling && this.state === "idle")
@@ -219,58 +247,86 @@ export class AnimationController {
       );
     const dt = seconds * this.speed;
     this.clock += dt;
-    const manual=this.state==="walk"&&!this.reduced
-    const pointer=this.follow&&!this.suspended&&!this.reduced&&this.state==="idle"&&!this.sequence.length
-    const target=pointer&&this.target?this.target[0]*this.range:0
-    const filtered=this.pointerSpring(target,seconds,14)
-    if(pointer&&this.target)this.followHome=true
-    if(this.reduced){this.gait=new Gait();this.destination=0}
-    if(!manual){
-    if(this.followHome&&this.state==="idle"){
-      this.destination=Math.abs(filtered-target)<.013?target:filtered
-      if(!this.target&&this.destination===0&&!this.gait.active&&this.gait.position===0)this.followHome=false
-    }else this.destination=this.gait.position
+    const manual = this.state === "walk" && !this.reduced;
+    const pointer =
+      this.follow &&
+      !this.suspended &&
+      !this.reduced &&
+      this.state === "idle" &&
+      !this.sequence.length;
+    const target = pointer && this.target ? this.target[0] * this.range : 0;
+    const filtered = this.pointerSpring(target, seconds, 14);
+    if (pointer && this.target) this.followHome = true;
+    if (this.reduced && (this.gait.active || this.gait.position)) {
+      this.gait = new Gait();
+      this.destination = 0;
     }
-    this.walkTime+=dt
-    const rate=manual&&this.options.duration?10/this.duration:Math.max(.25,Math.min(1.6,this.walkSpeed))/1.1
-    this.gait.advance(dt*rate,this.destination)
-    if(!manual)this.advance(dt)
-    else if(!this.gait.active&&Math.abs(this.destination-this.gait.position)<.0001&&(!this.options.duration||this.walkTime+1e-9>=this.duration))this.advance(this.duration)
+    if (!manual) {
+      if (this.followHome && this.state === "idle") {
+        this.destination =
+          Math.abs(filtered - target) < 0.013 ? target : filtered;
+        if (
+          !this.target &&
+          this.destination === 0 &&
+          !this.gait.active &&
+          this.gait.position === 0
+        )
+          this.followHome = false;
+      } else this.destination = this.gait.position;
+    }
+    this.walkTime += dt;
+    const rate =
+      manual && this.options.duration
+        ? this.walkSteps / this.duration
+        : Math.max(0.25, Math.min(1.6, this.walkSpeed)) * cadence;
+    this.gait.advance(dt * rate, this.destination);
+    if (!manual) this.advance(dt);
+    else if (
+      !this.gait.active &&
+      Math.abs(this.destination - this.gait.position) < 0.0001 &&
+      (!this.options.duration || this.walkTime + 1e-9 >= this.duration)
+    )
+      this.advance(this.duration);
     this.blinkTime += dt;
     if (this.blinkDelay === 0 && this.blinkTime > 0.3) {
       this.blinkTime = 0;
       this.nextBlink = this.clock + 4.1 + 1.25 * Math.sin(this.clock * 1.7);
     }
     const p = this.pose;
-    p.x=this.gait.position
- p.gait=this.gait.pose
+    p.x = this.gait.position;
+    p.gait = this.gait.pose;
     p.blink =
       this.blinkTime < 0.23
         ? Math.sin((Math.PI * this.blinkTime) / 0.23) ** 2
         : 0;
-    const goal = sample(
-      this.state,
-      this.elapsed / this.duration,
-      this.clock,
-      this.idling&&!this.gait.active,
-
-    );
+    const goal =
+      manual && this.state === "walk"
+        ? Object.assign(this.walkGoal, restValues)
+        : sample(
+            this.state,
+            this.elapsed / this.duration,
+            this.clock,
+            this.idling && !this.gait.active,
+          );
     const gaze =
       this.target && this.state !== "look-around" && !this.reduced
         ? this.target
         : null;
     const x = gaze?.[0] ?? 0,
       y = gaze?.[1] ?? 0;
-    const values = this.springs.map((spring, i) =>
-      spring(i === 1 ? y : x, seconds, [32, 32, 18, 8][i]),
-    );
-    this.moving = this.followHome&&filtered!==target||values.some((v, i) => v !== (i === 1 ? y : x));
+    const values = this.values;
+    this.moving = this.followHome && filtered !== target;
+    for (let i = 0; i < 4; i++) {
+      const goal = i === 1 ? y : x;
+      values[i] = this.springs[i](goal, seconds, springRates[i]);
+      if (values[i] !== goal) this.moving = true;
+    }
     if (gaze || this.moving) {
       goal.gazeX = values[0] * 0.34;
       goal.gazeY = values[1] * 0.31;
       goal.turn = values[2] * -0.29;
-      goal.lean+=values[1]*.048
- goal.tilt-=values[3]*.052
+      goal.lean += values[1] * 0.048;
+      goal.tilt -= values[3] * 0.052;
       goal.pitch = values[1] * -0.14;
     }
     const mix = (a: number, b: number, rate = 22) => {
@@ -285,7 +341,11 @@ export class AnimationController {
         k !== "right" &&
         k !== "gazeX" &&
         k !== "gazeY";
-      p[k] = mix(p[k], subtle ? rest()[k] : goal[k], k==="lean"?10:22);
+      p[k] = mix(
+        p[k],
+        subtle ? restValues[k] : goal[k],
+        k === "lean" ? 10 : 22,
+      );
     }
     for (let i = 0; i < 3; i++)
       p.eyes[i] = mix(p.eyes[i], shapes[this.style][i]);
@@ -294,4 +354,3 @@ export class AnimationController {
     return p;
   }
 }
-

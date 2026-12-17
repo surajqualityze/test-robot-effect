@@ -58,6 +58,8 @@ function start() {
   let previous = "",
     playing = false;
   const shadow = el("shadow");
+  const walkButton =
+    el("actions").querySelector<HTMLButtonElement>('[data-icon="walk"]')!;
   const player = mountRobot(document.querySelector("canvas")!, {
     onStats(fps, dpr) {
       el("stats").textContent =
@@ -71,6 +73,9 @@ function start() {
       shadow.style.transform = `translate(-50%,-50%) translate(${p.x * Math.cos(yaw) * unit}px,${unit * (2.01 + p.air * 0.5)}px) scale(${unit / 100})`;
       shadow.style.opacity = String(0.85 - p.air * 0.89);
       const current = p.blink > 0.04 ? "blink" : robot.state;
+      const label = robot.state === "walk" ? "Stop walk" : "Walk";
+      if (walkButton.lastChild!.textContent !== label)
+        walkButton.lastChild!.textContent = label;
       if (previous === current) return;
       previous = current;
       el("state").textContent = nameOf(current);
@@ -98,7 +103,11 @@ function start() {
           return;
         }
         sequence(false);
-        if (a === "idle" || (a === robot.state && a.startsWith("raise")))
+        if (
+          (a === "walk" && robot.state === "walk") ||
+          a === "idle" ||
+          (a === robot.state && a.startsWith("raise"))
+        )
           robot.idle();
         else if (a.startsWith("raise")) robot.raiseHand(a.slice(6) as Hand);
         else robot.play(a);

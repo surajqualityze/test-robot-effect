@@ -15,6 +15,11 @@ uniform float roll;
 uniform vec2 scale;
 uniform vec3 offset,headAngles;
 uniform vec2 torso;
+// One continuous lower contour. The two station offsets are expressed
+// in travel space before the camera rotates, not in screen coordinates.
+uniform vec4 contact;
+uniform vec4 walk;
+uniform float swing;
 vec3 orient(vec3 v,vec3 a){
  v.yz=rot(a.x)*v.yz;
  v.xz=rot(a.y)*v.xz;
@@ -41,10 +46,39 @@ void main(){
  v=orient(v-head,headAngles)+head;
  N=orient(N,headAngles);
  }
+
+ if(kind==4){
+ float armAngle=sign(center.x)*swing;
+ vec2 pivot=vec2(center.y+.112,0.);
+ v.yz=rot(armAngle)*(v.yz-pivot)+pivot;
+ N.yz=rot(armAngle)*N.yz;
+ }
  vec3 a=vec3(0.,torso);
+ // Roll about the chest, allowing the head to move over the support.
+ vec3 b=vec3(walk.x,0.,walk.y);
+ v=orient(v-body,b)+body;
+ N=orient(N,b);
+ if(kind<3){
+ v=orient(v-head,vec3(0.,walk.z,walk.w))+head;
+ N=orient(N,vec3(0.,walk.z,walk.w));
+ }
  N=view(orient(N,a));
  v.y*=offset.z;
- v=view(orient(v,a)+vec3(offset.xy,0.));
+
+ v=orient(v,a)+vec3(offset.xy,0.);
+ if(kind==3 && any(notEqual(contact,vec4(0.)))){
+ float sole=1.-smoothstep(-1.94,-1.515,P.y);
+ float right=smoothstep(-.383,.383,P.x);
+ vec2 stepOffset=mix(contact.xy,contact.zw,right);
+ // Pin the middle of stance. At heel and toe transfer let the rounded
+ // contact roll, limiting shear to preserve both corner radii.
+ float travel=stepOffset.x;
+ float pin=travel*(1.-smoothstep(.055,.205,abs(travel)));
+ float edge=1.-smoothstep(.38,.65,abs(P.x));
+ v.x+=sole*(pin*edge+(P.y-body.y)*walk.y);
+ v.y=mix(v.y,P.y+stepOffset.y,sole);
+ }
+ v=view(v);
  gl_Position=vec4(v.xy*scale,-v.z*.25,1);
 }`;
 const fragment =
@@ -68,7 +102,10 @@ export function make(gl: WebGL2RenderingContext, logo: Logo) {
     mood = loc("mood"),
     eyes = loc("eyes"),
     head = loc("headAngles"),
-    torso = loc("torso");
+    torso = loc("torso"),
+    contact = loc("contact"),
+    walk = loc("walk"),
+    swing = loc("swing");
   const buffers: ReturnType<typeof mesh>[] = [];
   let geometryBytes = 0;
   try {
@@ -107,18 +144,29 @@ export function make(gl: WebGL2RenderingContext, logo: Logo) {
         p?.turn ?? 0,
         p?.tilt ?? 0,
       );
-      gl.uniform2f(
-        torso,
-        p ? p.bodyTurn + p.gait.heading : 0,
-        p ? p.roll + p.gait.sway : 0,
-      );
+      gl.uniform2f(torso, p ? p.bodyTurn + p.gait.heading : 0, p?.roll ?? 0);
+
+      const g = p?.gait;
+      if (g && p) {
+        gl.uniform4f(
+          contact,
+          g.feet[0].s - p.x,
+          g.feet[0].lift,
+          g.feet[1].s - p.x,
+          g.feet[1].lift,
+        );
+        gl.uniform4f(walk, g.lean, g.sway, -g.heading * 0.55, g.bank);
+        gl.uniform1f(swing, -0.44 * g.swing);
+      } else {
+        gl.uniform4f(contact, 0, 0, 0, 0);
+        gl.uniform4f(walk, 0, 0, 0, 0);
+        gl.uniform1f(swing, 0);
+      }
       for (const part of parts) {
         const id = part.kind,
           side = Math.sign(part.center[0]);
         const lift =
-          id === kinds.arm && p
-            ? side * (side < 0 ? p.left : p.right) + p.gait.swing
-            : 0;
+          id === kinds.arm && p ? side * (side < 0 ? p.left : p.right) : 0;
         if (lift) {
           const dx = side * 0.05,
             dy = -0.11,
@@ -153,7 +201,7 @@ export function createRobot(
   if (!gl) throw Error("WebGL2 unavailable");
   const events = new AbortController();
   let current: ReturnType<typeof initialize> | undefined;
-  let last: [number, Vector, Pose | undefined, number] = [
+  const last: [number, Vector, Pose | undefined, number] = [
     0,
     shapes.round,
     undefined,
@@ -210,7 +258,10 @@ export function createRobot(
       return !current || gl.isContextLost();
     },
     render(yaw = 0, eyes: Eyes | Vector = "round", pose?: Pose, unit = 0) {
-      last = [yaw, typeof eyes === "string" ? shapes[eyes] : eyes, pose, unit];
+      last[0] = yaw;
+      last[1] = typeof eyes === "string" ? shapes[eyes] : eyes;
+      last[2] = pose;
+      last[3] = unit;
       if (!gl.isContextLost()) current?.renderer.draw(...last);
     },
     dispose() {

@@ -1,91 +1,132 @@
-// Each footprint stores distance along the floor and heading. The support
-// footprint is immutable from touchdown until its next toe-off.
-export const hipWidth=.266
-export const floor=-2.34
-export const stepLength=.265
-const smooth=(t:number)=>t*t*(3-2*t)
-const clamp=(t:number)=>Math.min(1,Math.max(0,t))
-const lerp=(a:number,b:number,t:number)=>a+(b-a)*t
-function plant(side:number,s=0,yaw=0){
- return {s,yaw,x:s+side*hipWidth*Math.cos(yaw),z:side*hipWidth*Math.sin(yaw),lift:0}
+// Both clips show roughly three contacts per second. Distances are in
+// model units (the approved robot is four units high).
+export const stepLength = 0.394;
+export const cadence = 3;
+export const floor = -2;
+export const hipWidth = 0.383;
+const smooth = (t: number) => t * t * (3 - 2 * t);
+const foot = (side: number) => ({ s: 0, x: side * hipWidth, z: 0, lift: 0 });
+export function standing() {
+  return {
+    feet: [foot(-1), foot(1)],
+    heading: 0,
+    sway: 0,
+    bob: 0,
+    swing: 0,
+    nod: 0,
+    bank: 0,
+    lean: 0,
+  };
 }
-type Foot=ReturnType<typeof plant>
-export function standing(){
- return {feet:[plant(-1),plant(1)],heading:0,sway:0,bob:0,swing:0,nod:0}
-}
-export class Gait{
- pose=standing()
- private side=-1
- private progress=0
- private step?:{from:Foot;to:Foot;length:number;duration:number}
- private direction=0
- private station=0
- get active(){return !!this.step||this.direction!==0}
- get position(){return this.station}
- private plan(destination:number){
- const feet=this.pose.feet
- const index=this.side<0?0:1
- const support=feet[1-index],from=feet[index]
- const gap=destination-support.s
- if(!this.direction){
- if(Math.abs(gap)<.0001)return
- this.direction=Math.sign(gap)
- }
- // Take a small opening step to turn into the lane. Finish the
- // current stride before changing direction, then collect both feet.
- const dir=this.direction
- const remaining=dir*gap
- const opening=from.yaw===0&&support.yaw===0
- const stride=Math.min(opening?.045:stepLength,Math.max(0,remaining))
- const s=support.s+dir*stride
- const angle=stride>0?-dir*(opening?1.04:1.23):0
- const to=plant(this.side,s,angle)
- const length=Math.hypot(to.x-from.x,to.z-from.z)
- if(length<.0001&&Math.abs(from.yaw-angle)<.001){this.direction=0;return}
- this.step={from:{...from},to,length,duration:stride===0||opening?.57:1}
- }
- // dt is measured in half-cycles. Consume any fractional remainder at
- // the next step so coarse frames can't skip a foot contact.
- advance(dt:number,destination:number){
- while(dt>0){
- if(!this.step)this.plan(destination)
- const step=this.step
- if(!step)break
- const spent=Math.min(dt,(1-this.progress)*step.duration)
- this.progress+=spent/step.duration
- dt-=spent
- const i=this.side<0?0:1
- const {from,to}=step
- const {feet}=this.pose
- const support=feet[1-i]
- const u=clamp(this.progress)
- const t=clamp((u-.07)/.86)
- const arc=Math.sin(Math.PI*t)**2
- const f=feet[i]
- const a=smooth(t)
- f.s=lerp(from.s,to.s,a)
- f.yaw=lerp(from.yaw,to.yaw,a)
- f.x=lerp(from.x,to.x,a)
- f.z=lerp(from.z,to.z,a)
- f.lift=arc*Math.min(.157,.053+step.length*.21)
- // Root travel is derived from the two successive ground stations.
- const distance=lerp(from.s,to.s,lerp(u,smooth(u),.36))
- this.station=(support.s+distance)*.5
- this.pose.heading=(support.yaw+f.yaw)*.5
- this.pose.bob=.036*arc
- this.pose.sway=-this.side*.045*Math.sin(Math.PI*u)**2
- this.pose.nod=Math.sin(2*Math.PI*u)*.026
- this.pose.swing=this.direction*(feet[1].s-feet[0].s)/stepLength
- if(this.progress<1-1e-9)break
- Object.assign(f,to)
- this.progress=0
- this.step=undefined
- this.side=-this.side
- if(!to.yaw&&!support.yaw){
- this.direction=0
- this.station=to.s
- this.pose.sway=this.pose.bob=this.pose.swing=this.pose.nod=0
- }
- }
- }
+export class Gait {
+  readonly pose = standing();
+  private moving = 1;
+  private progress = 0;
+  private from = 0;
+  private to = 0;
+  private direction = 0;
+  private closing = false;
+  private opening = false;
+  private station = 0;
+  private start = 0;
+  private end = 0;
+  private amplitude = 0;
+  get active() {
+    return this.direction !== 0;
+  }
+  get position() {
+    return this.station;
+  }
+  // When the preview narrows, remap the whole lane including the
+  // planted station and the in-flight endpoint, preserving step phase.
+  fit(scale: number) {
+    this.start *= scale;
+    this.end *= scale;
+    this.from *= scale;
+    this.to *= scale;
+    this.station *= scale;
+    for (let i = 0; i < 2; i++) {
+      const f = this.pose.feet[i];
+      f.s *= scale;
+      f.x = f.s + (2 * i - 1) * hipWidth;
+    }
+    this.pose.swing *= scale;
+  }
+  stepsTo(destination: number) {
+    return (
+      Math.max(
+        1,
+        Math.round(Math.abs(destination - this.station) / stepLength),
+      ) + 1
+    );
+  }
+  private plan(destination: number) {
+    const { feet } = this.pose;
+    const gap = destination - this.station;
+    this.opening = !this.active;
+    if (this.opening) {
+      if (Math.abs(gap) < 1e-6) return;
+      this.direction = Math.sign(gap);
+      this.moving = this.direction > 0 ? 1 : 0;
+    }
+    const support = feet[1 - this.moving];
+    this.from = feet[this.moving].s;
+    this.closing = (destination - support.s) * this.direction < 1e-6;
+    if (this.closing) this.to = support.s;
+    else {
+      const count = Math.max(
+        1,
+        Math.round(Math.abs(destination - support.s) / stepLength),
+      );
+      this.to = support.s + (destination - support.s) / count;
+      this.amplitude = Math.min(1, Math.abs(this.to - support.s) / 0.29);
+    }
+    this.start = this.station;
+    this.end = (support.s + this.to) * 0.5;
+  }
+  // Integrate fractions of a step. A stop finishes the current landing
+  // and collects the other side. Never move a planted station.
+  advance(dt: number, destination: number) {
+    while (dt > 1e-10) {
+      if (!this.progress) this.plan(destination);
+      if (!this.active) return;
+      const used = Math.min(dt, 1 - this.progress);
+      dt -= used;
+      const u = (this.progress += used);
+      const p = this.pose,
+        f = p.feet[this.moving],
+        side = this.moving * 2 - 1;
+      const t = smooth(u),
+        wave = Math.sin(Math.PI * u),
+        arc = wave * wave;
+      const travel = this.opening ? u * u : this.closing ? 1 - (1 - u) ** 2 : u;
+      this.station = this.start + (this.end - this.start) * travel;
+      f.s = this.from + (this.to - this.from) * t;
+      f.x = f.s + side * hipWidth;
+      const gain = this.amplitude;
+      const envelope = gain * (this.opening ? t : this.closing ? 1 - t : 1);
+      const weight = side * arc * gain * (side === this.direction ? 1 : 0.72);
+      f.lift = Math.abs(weight) * 0.178;
+
+      p.heading = -this.direction * 0.32 * envelope;
+      p.sway = 0.082 * weight;
+      p.bob = 0.027 * arc * gain;
+      p.lean = 0.031 * envelope;
+      p.nod = 0.012 * arc * gain;
+      p.bank = 0.008 * weight - 0.018 * this.direction * envelope;
+      p.swing = (p.feet[1].s - p.feet[0].s) / stepLength;
+      if (u < 1 - 1e-9) return;
+      this.progress = 0;
+      f.s = this.to;
+      f.x = f.s + side * hipWidth;
+      f.lift = 0;
+      this.station = this.end;
+      this.moving = 1 - this.moving;
+      if (this.closing) {
+        this.direction = 0;
+        p.heading = p.sway = p.bob = p.swing = p.nod = p.bank = p.lean = 0;
+        return;
+      }
+    }
+  }
 }
